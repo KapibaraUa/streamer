@@ -1,0 +1,86 @@
+[project]
+name = "streamer"
+dynamic = ["version"]
+description = "Локальная нарезка и уникализация live-стримов Twitch / Kick"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi",
+    "uvicorn[standard]",
+    "httpx",
+    "m3u8",
+    # Версия, на которой прошли прототипы этапа 0 (spikes/RESULTS.md).
+    "streamlink==8.6.3",
+    "websockets",
+    "onnxruntime",
+    "numpy",
+    "keyring",
+    "pydantic>=2",
+    "fonttools",
+    "pystray",
+    "pillow",
+    "python-multipart",
+]
+
+[project.scripts]
+streamer = "streamer.__main__:main"
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "pytest-asyncio",
+    "pytest-cov",
+    "ruff",
+    "mypy",
+    "respx",
+    "pyinstaller",
+    "pyinstaller-hooks-contrib",
+    "pip-licenses",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "src/streamer/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/streamer"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+markers = ["ffmpeg: тест запускает ffmpeg/ffprobe"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
+ignore = ["RUF001", "RUF002", "RUF003"]  # кириллица в строках и комментариях
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Body", "fastapi.Header", "fastapi.Query",
+                          "fastapi.File", "fastapi.Form"]
+
+[tool.mypy]
+python_version = "3.12"
+mypy_path = "src"
+packages = ["streamer"]
+ignore_missing_imports = true
+warn_unused_ignores = true
+
+[[tool.mypy.overrides]]
+module = [
+    "streamer.edl.*",
+    "streamer.capture.ads",
+    "streamer.timebase",
+    "streamer.signals.chat_rate",
+    "streamer.signals.detector",
+    "streamer.stt.cues",
+]
+strict = true

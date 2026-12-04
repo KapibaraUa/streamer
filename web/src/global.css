@@ -1,0 +1,36 @@
+:root {
+  --bg: #121417;
+  --panel: #1a1d21;
+  --hover: #262a30;
+  --border: #2c3036;
+  --text: #e8eaed;
+  --muted: #9aa0a6;
+  --accent: #4f8cff;
+  --ok: #3ccf7a;
+  --danger: #ff5c5c;
+  color-scheme: dark;
+  font-family: system-ui, "Segoe UI", sans-serif;
+  font-size: 14px;
+  color: var(--text);
+  background: var(--bg);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
+h1 {
+  font-size: 20px;
+  margin: 0 0 16px;
+}
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}

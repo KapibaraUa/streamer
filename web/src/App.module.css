@@ -1,0 +1,62 @@
+.shell {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+
+.nav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 16px;
+  height: 48px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+}
+
+.brand {
+  font-weight: 700;
+  margin-right: 16px;
+}
+
+.link {
+  padding: 6px 12px;
+  border-radius: 6px;
+  color: var(--muted);
+  text-decoration: none;
+}
+
+.link:hover {
+  color: var(--text);
+}
+
+.active {
+  color: var(--text);
+  background: var(--hover);
+}
+
+.conn {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.open {
+  color: var(--ok);
+}
+
+.closed {
+  color: var(--danger);
+}
+
+.connecting {
+  color: var(--muted);
+}
+
+.main {
+  flex: 1;
+  padding: 24px;
+  max-width: 1200px;
+  width: 100%;
+  margin: 0 auto;
+}

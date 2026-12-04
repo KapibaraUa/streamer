@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+web/node_modules/
+web/dist/
+packaging/bin/
+src/streamer/resources/silero_vad.onnx
+src/streamer/resources/fonts/*.ttf
+build/
+dist/
+*.clippack
+spikes/out/
+.env
