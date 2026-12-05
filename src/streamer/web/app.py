@@ -6,7 +6,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -18,6 +18,10 @@ from streamer.config import Settings
 from streamer.db import Database
 from streamer.events import EventBus
 from streamer.web.security import Security, SecurityMiddleware
+
+if TYPE_CHECKING:
+    from streamer.capture.manager import CaptureManager
+    from streamer.clips.extractor import Extractor
 
 log = logging.getLogger(__name__)
 
@@ -31,6 +35,9 @@ class AppContext:
     dev: bool = False
     web_dist: Path = field(default_factory=paths.web_dist_dir)
     channel_statuses: Callable[[], list[dict[str, Any]]] = lambda: []
+    capture: CaptureManager | None = None
+    extractor: Extractor | None = None
+    clips_root: Path = field(default_factory=paths.clips_dir)
 
 
 class AppError(Exception):
@@ -51,7 +58,7 @@ def _error(status: int, code: str, message: str) -> JSONResponse:
 
 
 def create_app(ctx: AppContext) -> FastAPI:
-    from streamer.web import routes_internal, routes_settings, ws
+    from streamer.web import routes_channels, routes_clips, routes_internal, routes_settings, ws
 
     app = FastAPI(title="Streamer", version=__version__, docs_url=None, redoc_url=None,
                   openapi_url="/api/openapi.json" if ctx.dev else None)
@@ -80,6 +87,8 @@ def create_app(ctx: AppContext) -> FastAPI:
         return {"version": __version__, "dev": ctx.dev}
 
     app.include_router(routes_settings.router)
+    app.include_router(routes_channels.router)
+    app.include_router(routes_clips.router)
     app.include_router(routes_internal.router)
     app.include_router(ws.router)
 

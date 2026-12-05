@@ -1,22 +1,25 @@
 """Контракт API: модели тел запросов и ответов.
 
-Источник для `web/src/api/types.ts`. Модели маршрутов каналов, клипов и
-библиотеки добавляются на этапах, где появляются эти маршруты.
+Источник для `web/src/api/types.ts`. Модели библиотеки и задач добавляются на этапах,
+где появляются эти маршруты.
 """
 
 from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 
 from streamer.config import Settings
+from streamer.edl.schema import Project
 from streamer.events import EventType
 
 ErrorCode = Literal[
     "not_found", "channel_offline", "buffer_short", "stale", "cancelled", "validation",
-    "disk_limit", "bad_url", "unauthorized", "bad_host", "bad_origin", "internal",
+    "disk_limit", "bad_url", "unauthorized", "bad_host", "bad_origin", "internal", "exists",
 ]
+ChannelState = Literal["offline", "live", "reconnecting", "blocked", "disabled"]
+ClipStatus = Literal["candidate", "opened", "exported", "discarded"]
 
 
 class ErrorBody(BaseModel):
@@ -40,3 +43,95 @@ class EventOut(BaseModel):
 class HealthOut(BaseModel):
     version: str
     dev: bool
+
+
+# --- каналы ---
+
+class _In(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class ChannelIn(_In):
+    url: str
+    quality_prefs: list[str] | None = Field(None, min_length=1, max_length=8)
+    language: str | None = Field(None, max_length=8)
+
+
+class ChannelPatch(_In):
+    display_name: str | None = Field(None, min_length=1, max_length=100)
+    quality_prefs: list[str] | None = Field(None, min_length=1, max_length=8)
+    language: str | None = Field(None, max_length=8)
+    chat_enabled: bool | None = None
+    enabled: bool | None = None
+
+
+class ChannelStatusOut(BaseModel):
+    channel_id: int
+    state: ChannelState
+    reason: str | None
+    since: int
+    session_id: int | None
+    quality: str | None
+    retry_at: int | None
+
+
+class ChannelOut(BaseModel):
+    id: int
+    platform: Literal["twitch", "kick"]
+    slug: str
+    url: str
+    display_name: str
+    quality_prefs: list[str]
+    language: str | None
+    chat_enabled: bool
+    kick_chatroom_id: int | None
+    enabled: bool
+    created_at: int
+    status: ChannelStatusOut | None
+    buffered_ms: int
+
+
+class GrabIn(_In):
+    seconds: int
+
+
+class GrabOut(BaseModel):
+    clip_id: str
+
+
+# --- клипы ---
+
+class ClipOut(BaseModel):
+    id: str
+    channel_id: int | None
+    channel_name: str
+    kind: Literal["manual", "auto"]
+    status: ClipStatus
+    window_start_ms: int
+    window_end_ms: int
+    reasons: list[Any]
+    codec: str | None
+    width: int | None
+    height: int | None
+    sample_rate: int | None
+    bytes: int
+    needs_proxy: bool
+    subs_edited: bool
+    revision: int
+    stt_status: str
+    created_at: int
+    expires_at: int | None
+
+
+class ClipPatch(_In):
+    status: Literal["opened", "discarded"]
+
+
+class ProjectOut(BaseModel):
+    revision: int
+    project: Project
+
+
+class ProjectIn(_In):
+    revision: int
+    project: Project

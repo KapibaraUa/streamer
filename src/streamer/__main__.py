@@ -3,7 +3,8 @@
 Порядок запуска: пути → логи → база и миграции → настройки → Job Object →
 фоновый поток `core` (один цикл asyncio: uvicorn, шина событий, позже — каналы и
 очередь задач) → трей в главном потоке. Трей обращается к `core` через
-`asyncio.run_coroutine_threadsafe`.
+`asyncio.run_coroutine_threadsafe`. Каналы запускаются в `core` до сервера и
+останавливаются после него.
 """
 
 from __future__ import annotations
@@ -18,12 +19,17 @@ import sys
 import threading
 import time
 import webbrowser
+from collections.abc import Callable
 from typing import Any
 
 import httpx
 import uvicorn
 
 from streamer import __version__, config, logging_setup, paths, winproc
+from streamer.capture.buffer import Buffer
+from streamer.capture.channel_worker import WorkerDeps
+from streamer.capture.manager import CaptureManager
+from streamer.clips.extractor import Extractor
 from streamer.db import Database
 from streamer.events import EventBus
 from streamer.web.app import AppContext, create_app
@@ -44,8 +50,9 @@ class Core(threading.Thread):
         self.port = port
         self.loop: asyncio.AbstractEventLoop | None = None
         self.server: uvicorn.Server | None = None
-        self.paused = False
         self.failed: BaseException | None = None
+        self.capture: CaptureManager | None = None
+        self.on_recording: Callable[[bool], None] | None = None
 
     def run(self) -> None:
         loop = asyncio.new_event_loop()  # ProactorEventLoop на Windows
@@ -64,15 +71,52 @@ class Core(threading.Thread):
         finally:
             loop.close()
 
+    @property
+    def paused(self) -> bool:
+        return self.capture is not None and self.capture.paused
+
+    def _build_capture(self) -> CaptureManager:
+        ctx = self.ctx
+        buffer = Buffer(ctx.db, paths.buffer_dir())
+        deps = WorkerDeps(db=ctx.db, buffer=buffer, bus=ctx.bus,
+                          live_poll_s=lambda: float(ctx.settings.live_poll_s), dev=ctx.dev)
+        manager = CaptureManager(deps, lambda: ctx.settings)
+        ctx.capture = manager
+        ctx.extractor = Extractor(ctx.db, buffer, ctx.bus, lambda: ctx.settings)
+        ctx.channel_statuses = manager.statuses
+        return manager
+
     async def _main(self) -> None:
         assert self.server is not None
-        lag = asyncio.create_task(self._lag_monitor())
+        self.capture = self._build_capture()
+        await self.capture.start()
+        tasks = [asyncio.create_task(self._lag_monitor()),
+                 asyncio.create_task(self._recording_monitor())]
         try:
             await self.server.serve()
         finally:
-            lag.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await lag
+            for t in tasks:
+                t.cancel()
+            for t in tasks:
+                with contextlib.suppress(asyncio.CancelledError):
+                    await t
+            await self.capture.stop()
+
+    async def _recording_monitor(self) -> None:
+        """Значок трея: красный, пока хотя бы один канал пишет."""
+        shown: bool | None = None
+        while True:
+            rec = self.capture is not None and self.capture.is_recording()
+            if rec != shown and self.on_recording is not None:
+                shown = rec
+                self.on_recording(rec)
+            await asyncio.sleep(2.0)
+
+    def toggle_pause(self) -> None:
+        if self.loop is None or self.capture is None:
+            return
+        coro = self.capture.resume_all() if self.capture.paused else self.capture.pause_all()
+        asyncio.run_coroutine_threadsafe(coro, self.loop).result(15)
 
     async def _lag_monitor(self) -> None:
         loop = asyncio.get_running_loop()
@@ -178,15 +222,13 @@ def main(argv: list[str] | None = None) -> int:
         else:
             from streamer.tray import Tray
 
-            def toggle_pause() -> None:
-                core.paused = not core.paused  # каналы подключаются на этапе 2
-
             def open_ui() -> None:
                 webbrowser.open(security.new_login_url())
 
-            Tray(on_open=open_ui,
-                 on_toggle_pause=toggle_pause, is_paused=lambda: core.paused,
-                 on_exit=lambda: None).run()
+            tray = Tray(on_open=open_ui, on_toggle_pause=core.toggle_pause,
+                        is_paused=lambda: core.paused, on_exit=lambda: None)
+            core.on_recording = tray.set_recording
+            tray.run()
     finally:
         core.stop()
         winproc.close_job()

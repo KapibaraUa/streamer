@@ -12,7 +12,8 @@ export type ErrorCode =
   | "unauthorized"
   | "bad_host"
   | "bad_origin"
-  | "internal";
+  | "internal"
+  | "exists";
 
 export interface ErrorBody {
   error: ErrorCode | string;
@@ -69,4 +70,148 @@ export interface ServerEvent {
 export interface Health {
   version: string;
   dev: boolean;
+}
+
+// --- каналы ---
+
+export type Platform = "twitch" | "kick";
+export type ChannelState = "offline" | "live" | "reconnecting" | "blocked" | "disabled";
+
+export interface ChannelStatus {
+  channel_id: number;
+  state: ChannelState;
+  reason: string | null;
+  since: number;
+  session_id: number | null;
+  quality: string | null;
+  retry_at: number | null;
+}
+
+export interface Channel {
+  id: number;
+  platform: Platform;
+  slug: string;
+  url: string;
+  display_name: string;
+  quality_prefs: string[];
+  language: string | null;
+  chat_enabled: boolean;
+  kick_chatroom_id: number | null;
+  enabled: boolean;
+  created_at: number;
+  status: ChannelStatus | null;
+  buffered_ms: number;
+}
+
+export interface ChannelIn {
+  url: string;
+  quality_prefs?: string[];
+  language?: string;
+}
+
+export type ChannelPatch = Partial<
+  Pick<Channel, "display_name" | "quality_prefs" | "language" | "chat_enabled" | "enabled">
+>;
+
+// --- клипы ---
+
+export type ClipStatus = "candidate" | "opened" | "exported" | "discarded";
+
+export interface Clip {
+  id: string;
+  channel_id: number | null;
+  channel_name: string;
+  kind: "manual" | "auto";
+  status: ClipStatus;
+  window_start_ms: number;
+  window_end_ms: number;
+  reasons: unknown[];
+  codec: string | null;
+  width: number | null;
+  height: number | null;
+  sample_rate: number | null;
+  bytes: number;
+  needs_proxy: boolean;
+  subs_edited: boolean;
+  revision: number;
+  stt_status: string;
+  created_at: number;
+  expires_at: number | null;
+}
+
+export interface Waveform {
+  step_ms: number;
+  peaks: number[];
+}
+
+export type GapReason = "ad" | "lost" | "reconnect";
+
+export interface TimeMapPiece {
+  clip_ms: number;
+  stream_ms: number;
+  duration_ms: number;
+}
+
+export interface Gap {
+  clip_ms: number;
+  stream_ms_from: number;
+  stream_ms_to: number;
+  reason: GapReason;
+}
+
+export interface TimeMapData {
+  pieces: TimeMapPiece[];
+  gaps: Gap[];
+  time_approx: boolean;
+}
+
+// --- проект (edl/schema.py) ---
+
+export interface Crop {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface Cue {
+  start_ms: number;
+  end_ms: number;
+  text: string;
+}
+
+export interface SubtitleStyle {
+  font: string | null;
+  size_px: number;
+  primary: string;
+  outline: string;
+  outline_px: number;
+  margin_v_px: number;
+  max_chars_per_line: number;
+  uppercase: boolean;
+}
+
+export interface Project {
+  edl_version: number;
+  canvas: { w: 1080; h: 1920; fps: 30 | 60 };
+  source: { clip_id: string; in_ms: number; out_ms: number; crop: Crop };
+  layout: { preset: "full" | "split_top_bottom" | "split_bottom_top"; main_height_ratio: number };
+  background: { asset: string; start_ms: number; mode: "loop" } | null;
+  music: { asset: string; start_ms: number; gain_db: number; duck_under_speech: boolean } | null;
+  banner: {
+    asset: string;
+    x: number;
+    y: number;
+    w: number;
+    from_ms: number;
+    to_ms: number | null;
+  } | null;
+  subtitles: { style: SubtitleStyle; cues: Cue[] };
+  filters: { sharpen: number; saturation: number; contrast: number; brightness: number };
+  uniq: { profile: "off" | "light" | "medium" | "strong"; seed: number | null };
+}
+
+export interface ProjectEnvelope {
+  revision: number;
+  project: Project;
 }
