@@ -1,6 +1,6 @@
 """Контракт API: модели тел запросов и ответов.
 
-Источник для `web/src/api/types.ts`. Модели библиотеки и задач добавляются на этапах,
+Источник для `web/src/api/types.ts`. Модели STT и пакетов шаблонов добавляются на этапах,
 где появляются эти маршруты.
 """
 
@@ -17,7 +17,12 @@ from streamer.events import EventType
 ErrorCode = Literal[
     "not_found", "channel_offline", "buffer_short", "stale", "cancelled", "validation",
     "disk_limit", "bad_url", "unauthorized", "bad_host", "bad_origin", "internal", "exists",
+    "in_use", "unsupported", "bad_media", "bad_font", "missing_asset", "invalid", "too_large",
+    "empty", "render_failed", "timeout",
 ]
+JobKind = Literal["preview", "proxy", "export", "stt", "normalize_asset"]
+JobStatus = Literal["queued", "running", "done", "failed", "cancelled"]
+AssetKind = Literal["font", "video", "audio", "image"]
 ChannelState = Literal["offline", "live", "reconnecting", "blocked", "disabled"]
 ClipStatus = Literal["candidate", "opened", "exported", "discarded"]
 
@@ -135,3 +140,95 @@ class ProjectOut(BaseModel):
 class ProjectIn(_In):
     revision: int
     project: Project
+
+
+# --- рендер и задачи (этап 3) -------------------------------------------------------
+
+class SnapshotIn(_In):
+    t_ms: int = Field(ge=0)
+    project: Project
+
+
+class JobRef(BaseModel):
+    job_id: str
+
+
+class JobOut(BaseModel):
+    id: str
+    kind: JobKind
+    clip_id: str | None
+    status: JobStatus
+    progress: float
+    error: str | None
+    result: dict[str, Any] | None = None
+    created_at: int
+    started_at: int | None
+    finished_at: int | None
+
+
+class ExportOut(BaseModel):
+    id: int
+    clip_id: str
+    path: str
+    encoder: str
+    created_at: int
+
+
+# --- библиотека -----------------------------------------------------------------------
+
+class AssetOut(BaseModel):
+    sha256: str
+    ref: str
+    kind: AssetKind
+    ext: str
+    orig_name: str
+    bytes: int
+    duration_ms: int | None
+    width: int | None
+    height: int | None
+    font_family: str | None
+    normalized: bool
+    created_at: int
+
+
+class AssetImportOut(BaseModel):
+    asset: AssetOut
+    created: bool
+    job_id: str | None
+
+
+class TemplateOut(BaseModel):
+    id: str
+    name: str
+    origin: Literal["builtin", "local", "pack"]
+    body: dict[str, Any]
+    is_default: bool = False
+    created_at: int
+    updated_at: int
+
+
+class TemplateIn(_In):
+    name: str = Field(min_length=1, max_length=80)
+    body: dict[str, Any]
+
+
+class TemplatePatch(_In):
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    body: dict[str, Any] | None = None
+    make_default: bool | None = None
+
+
+# --- кодировщики ----------------------------------------------------------------------
+
+class EncoderResultOut(BaseModel):
+    name: str
+    ok: bool
+    seconds: float
+    error: str | None = None
+
+
+class EncodersOut(BaseModel):
+    results: list[EncoderResultOut] = Field(default_factory=list)
+    best: str | None = None
+    checked_at: int | None = None
+    active: str

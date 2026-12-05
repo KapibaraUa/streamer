@@ -56,3 +56,35 @@
 .error {
   color: var(--danger);
 }
+
+.rowWide {
+  composes: row;
+  grid-template-columns: 280px minmax(0, 420px);
+}
+
+.row select {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 8px;
+}
+
+.wide {
+  width: 100%;
+}
+
+.encoders {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 0;
+  align-items: flex-start;
+}
+
+.encoders button {
+  background: var(--hover);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 12px;
+  cursor: pointer;
+}

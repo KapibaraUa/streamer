@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { api, ApiError } from "../api/client";
-import type { Settings as SettingsT } from "../api/types";
+import type { Encoders, Settings as SettingsT } from "../api/types";
 import styles from "./Settings.module.css";
 
 type NumericKey = {
@@ -49,6 +49,113 @@ const GROUPS: { title: string; fields: Field[] }[] = [
     ],
   },
 ];
+
+const ENCODER_LABEL: Record<string, string> = {
+  h264_nvenc: "NVIDIA (NVENC)",
+  h264_amf: "AMD (AMF)",
+  h264_qsv: "Intel (Quick Sync)",
+  libx264: "Процессор (x264)",
+};
+
+/** Кодировщик и папка экспорта; результаты проверки кодировщиков. */
+function RenderSettings({ saved, onSaved }: { saved: SettingsT; onSaved: (s: SettingsT) => void }) {
+  const [enc, setEnc] = useState<Encoders | null>(null);
+  const [probing, setProbing] = useState(false);
+  const [dir, setDir] = useState(saved.exports_dir ?? "");
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    api
+      .encoders()
+      .then(setEnc)
+      .catch((e: unknown) => setError(String(e)));
+  }, []);
+
+  async function patch(p: Partial<SettingsT>) {
+    try {
+      onSaved(await api.putSettings(p));
+      setEnc(await api.encoders());
+      setError(null);
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : String(e));
+    }
+  }
+
+  async function probe() {
+    setProbing(true);
+    try {
+      setEnc(await api.probeEncoders());
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setProbing(false);
+    }
+  }
+
+  return (
+    <fieldset className={styles.group}>
+      <legend>Рендер</legend>
+      <label className={styles.rowWide}>
+        <span>Кодировщик</span>
+        <select
+          value={saved.encoder ?? ""}
+          onChange={(e) => void patch({ encoder: e.target.value || null })}
+          className={styles.wide}
+        >
+          <option value="">Автоматически{enc?.best ? ` (${ENCODER_LABEL[enc.best]})` : ""}</option>
+          {Object.entries(ENCODER_LABEL).map(([name, label]) => {
+            const r = enc?.results.find((x) => x.name === name);
+            return (
+              <option key={name} value={name} disabled={r ? !r.ok : false}>
+                {label}
+                {r && !r.ok ? " — не работает" : ""}
+              </option>
+            );
+          })}
+        </select>
+      </label>
+      <div className={styles.encoders}>
+        {enc?.results.length ? (
+          enc.results.map((r) => (
+            <div key={r.name} title={r.error ?? ""}>
+              <span className={r.ok ? styles.ok : styles.error}>{r.ok ? "✓" : "✕"}</span>{" "}
+              {ENCODER_LABEL[r.name] ?? r.name}
+              {r.ok ? ` · ${r.seconds} с` : r.error ? ` · ${r.error}` : ""}
+            </div>
+          ))
+        ) : (
+          <div className={styles.unit}>Кодировщики ещё не проверялись.</div>
+        )}
+        <div>
+          Сейчас используется: <strong>{enc ? (ENCODER_LABEL[enc.active] ?? enc.active) : "…"}</strong>
+          {enc?.checked_at && (
+            <span className={styles.unit}>
+              {" "}· проверено {new Date(enc.checked_at).toLocaleString("ru-RU")}
+            </span>
+          )}
+        </div>
+        <button disabled={probing} onClick={() => void probe()}>
+          {probing ? "Проверка…" : "Проверить заново"}
+        </button>
+      </div>
+      <label className={styles.rowWide}>
+        <span>Папка экспорта</span>
+        <input
+          type="text"
+          className={styles.wide}
+          placeholder="по умолчанию: Видео\Streamer"
+          value={dir}
+          onChange={(e) => setDir(e.target.value)}
+          onBlur={() => {
+            const next = dir.trim() || null;
+            if (next !== saved.exports_dir) void patch({ exports_dir: next });
+          }}
+        />
+      </label>
+      {error && <div className={styles.error}>{error}</div>}
+    </fieldset>
+  );
+}
 
 export default function Settings() {
   const [saved, setSaved] = useState<SettingsT | null>(null);
@@ -108,6 +215,7 @@ export default function Settings() {
           ))}
         </fieldset>
       ))}
+      <RenderSettings saved={saved} onSaved={setSaved} />
       <div className={styles.actions}>
         <button disabled={!changed} onClick={save}>
           Сохранить

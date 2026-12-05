@@ -7,22 +7,17 @@ export interface PlayerHandle {
 }
 
 interface Props {
-  src: string;
-  codec: string | null;
+  src: string | null;
+  /** Что показать вместо видео, пока его нет (например, готовится прокси). */
+  placeholder?: string;
   inMs: number;
   outMs: number;
   onTime: (ms: number) => void;
 }
 
-const MIME: Record<string, string> = {
-  h264: 'video/mp4; codecs="avc1.64002A, mp4a.40.2"',
-  hevc: 'video/mp4; codecs="hvc1.1.6.L120.90"',
-  av1: 'video/mp4; codecs="av01.0.08M.08"',
-};
-
-/** Плеер `source.mp4`; воспроизведение в пределах in/out. */
+/** Плеер `source.mp4` (или `proxy.mp4`); воспроизведение в пределах in/out. */
 const Player = forwardRef<PlayerHandle, Props>(function Player(
-  { src, codec, inMs, outMs, onTime },
+  { src, placeholder, inMs, outMs, onTime },
   ref,
 ) {
   const video = useRef<HTMLVideoElement>(null);
@@ -32,16 +27,7 @@ const Player = forwardRef<PlayerHandle, Props>(function Player(
     },
   }));
 
-  const mime = codec ? MIME[codec] : undefined;
-  const playable = codec === "h264" || (mime !== undefined && document.createElement("video").canPlayType(mime) !== "");
-  if (!playable) {
-    return (
-      <div className={styles.unsupported}>
-        Браузер не умеет показывать видео {codec ?? "неизвестного кодека"}. Перекодирование для
-        просмотра появится на этапе 3.
-      </div>
-    );
-  }
+  if (!src) return <div className={styles.unsupported}>{placeholder ?? "Видео недоступно"}</div>;
 
   return (
     <video

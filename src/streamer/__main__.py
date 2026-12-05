@@ -26,12 +26,17 @@ import httpx
 import uvicorn
 
 from streamer import __version__, config, logging_setup, paths, winproc
+from streamer.assets import builtin
+from streamer.assets.library import AssetLibrary
 from streamer.capture.buffer import Buffer
 from streamer.capture.channel_worker import WorkerDeps
 from streamer.capture.manager import CaptureManager
 from streamer.clips.extractor import Extractor
 from streamer.db import Database
 from streamer.events import EventBus
+from streamer.render import encoders
+from streamer.render.jobs import JobQueue
+from streamer.render.service import RenderService
 from streamer.web.app import AppContext, create_app
 from streamer.web.security import Security
 
@@ -39,6 +44,14 @@ log = logging.getLogger("streamer")
 
 MUTEX_NAME = "Local\\StreamerClipperSingleInstance"
 LOOP_LAG_WARN_S = 0.5
+
+
+def _loop_exception(loop: asyncio.AbstractEventLoop, context: dict[str, Any]) -> None:
+    """Обрыв соединения браузером при закрытии сокета Proactor — не ошибка приложения."""
+    if isinstance(context.get("exception"), ConnectionResetError):
+        log.debug("соединение сброшено клиентом: %s", context.get("message"))
+        return
+    loop.default_exception_handler(context)
 
 
 class Core(threading.Thread):
@@ -53,10 +66,12 @@ class Core(threading.Thread):
         self.failed: BaseException | None = None
         self.capture: CaptureManager | None = None
         self.on_recording: Callable[[bool], None] | None = None
+        self._probe: asyncio.Task[Any] | None = None
 
     def run(self) -> None:
         loop = asyncio.new_event_loop()  # ProactorEventLoop на Windows
         asyncio.set_event_loop(loop)
+        loop.set_exception_handler(_loop_exception)
         self.loop = loop
         self.ctx.bus.bind(loop)
         cfg = uvicorn.Config(create_app(self.ctx), host="127.0.0.1", port=self.port,
@@ -82,12 +97,29 @@ class Core(threading.Thread):
                           live_poll_s=lambda: float(ctx.settings.live_poll_s), dev=ctx.dev)
         manager = CaptureManager(deps, lambda: ctx.settings)
         ctx.capture = manager
-        ctx.extractor = Extractor(ctx.db, buffer, ctx.bus, lambda: ctx.settings)
+        ctx.extractor = Extractor(ctx.db, buffer, ctx.bus, lambda: ctx.settings,
+                                  template=lambda: builtin.default_template(ctx.db))
         ctx.channel_statuses = manager.statuses
         return manager
 
+    async def _build_render(self) -> JobQueue:
+        """Очередь задач, библиотека ассетов, рендер; встроенный шаблон; проба кодировщиков."""
+        ctx = self.ctx
+        jobs = JobQueue(ctx.db, ctx.bus)
+        library = AssetLibrary(ctx.db, submit=jobs.submit)
+        ctx.jobs, ctx.library = jobs, library
+        ctx.render = RenderService(ctx.db, ctx.bus, jobs, library, lambda: ctx.settings)
+        try:
+            await builtin.ensure(ctx.db, library)
+        except Exception:
+            log.exception("встроенный шаблон не установлен")
+        self._probe = await encoders.probe_in_background(ctx.db)
+        await jobs.start()
+        return jobs
+
     async def _main(self) -> None:
         assert self.server is not None
+        jobs = await self._build_render()
         self.capture = self._build_capture()
         await self.capture.start()
         tasks = [asyncio.create_task(self._lag_monitor()),
@@ -101,6 +133,9 @@ class Core(threading.Thread):
                 with contextlib.suppress(asyncio.CancelledError):
                     await t
             await self.capture.stop()
+            await jobs.stop()
+            if self._probe is not None:
+                self._probe.cancel()
 
     async def _recording_monitor(self) -> None:
         """Значок трея: красный, пока хотя бы один канал пишет."""

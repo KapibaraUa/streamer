@@ -3,7 +3,8 @@
 Шаги (план, пункт 28): проверка диска → жёсткие ссылки (или копии) сегментов окна в
 `segments/` → обрезка окна до участка с одинаковыми кодеком и разрешением → склейка
 `concat -c copy` → `timemap.json` → свойства в `clips` → удаление `segments/` →
-`waveform.json` → начальный `project.json`. STT ставится в очередь на этапе 4.
+`waveform.json` → начальный `project.json` (с шаблоном по умолчанию).
+STT ставится в очередь на этапе 4.
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ from streamer.capture.buffer import Buffer
 from streamer.clips import retention
 from streamer.config import Settings
 from streamer.db import Database, repo
-from streamer.edl.schema import default_project
+from streamer.edl.schema import Template, default_project
 from streamer.events import EventBus
 from streamer.logging_setup import log_event
 from streamer.render import ffmpeg
@@ -77,6 +78,7 @@ class _Run:
 
 
 Probe = Callable[[Path], Awaitable[ProbeInfo]]
+TemplateFn = Callable[[], Awaitable[Template | None]]
 
 
 def _link_or_copy(src: Path, dst: Path, link: bool) -> None:
@@ -96,8 +98,10 @@ def _concat_escape(name: str) -> str:
 class Extractor:
     def __init__(self, db: Database, buffer: Buffer, bus: EventBus,
                  settings: Callable[[], Settings], *, clips_root: Path | None = None,
-                 data_root: Path | None = None, probe: Probe = ffmpeg.probe) -> None:
+                 data_root: Path | None = None, probe: Probe = ffmpeg.probe,
+                 template: TemplateFn | None = None) -> None:
         self.db = db
+        self._template = template
         self.buffer = buffer
         self.bus = bus
         self._settings = settings
@@ -145,6 +149,9 @@ class Extractor:
             project = default_project(clip_id, width=info.width or 1920,
                                       height=info.height or 1080, duration_ms=duration,
                                       fps=info.fps)
+            tpl = await self._template() if self._template is not None else None
+            if tpl is not None:
+                project = tpl.apply_to(project)
             (cdir / "project.json").write_text(project.model_dump_json(indent=1),
                                                encoding="utf-8")
             size = sum(p.stat().st_size for p in cdir.rglob("*") if p.is_file())

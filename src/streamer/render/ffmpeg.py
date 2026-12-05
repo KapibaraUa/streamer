@@ -1,6 +1,6 @@
 """Запуск `ffmpeg`/`ffprobe` (через Job Object) и разбор ответа `ffprobe`.
 
-Этап 2: только то, что нужно извлечению клипа. Прогресс и отмена рендера — этап 3.
+`run` — короткие вызовы (склейка, `ffprobe`); `run_progress` — рендер с прогрессом и отменой.
 """
 
 from __future__ import annotations
@@ -9,6 +9,8 @@ import asyncio
 import contextlib
 import json
 import logging
+from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -91,3 +93,58 @@ async def probe(path: Path) -> ProbeInfo:
     out = await run([ffprobe_bin(), "-v", "error", "-print_format", "json", "-show_streams",
                      "-show_format", str(path)], timeout=60)
     return parse_probe(json.loads(out or b"{}"))
+
+
+ProgressFn = Callable[[float], None]
+
+
+async def run_progress(argv: list[str], *, total_s: float, on_progress: ProgressFn | None = None,
+                       cancel: asyncio.Event | None = None, cwd: Path | None = None) -> None:
+    """Запуск с `-progress pipe:1`: доля готовности 0..1 в `on_progress`.
+
+    Отмена (`cancel.set()`) завершает процесс и поднимает `asyncio.CancelledError`.
+    Ошибка — `FfmpegError` с последними 50 строками stderr.
+    """
+    proc = await winproc.spawn(argv, stdout=asyncio.subprocess.PIPE,
+                               stderr=asyncio.subprocess.PIPE, stdin=asyncio.subprocess.DEVNULL,
+                               cwd=str(cwd) if cwd else None)
+    assert proc.stdout is not None and proc.stderr is not None
+    err_lines: deque[str] = deque(maxlen=50)
+
+    async def read_progress() -> None:
+        assert proc.stdout is not None
+        async for raw in proc.stdout:
+            key, _, value = raw.decode("utf-8", "replace").strip().partition("=")
+            if key == "out_time_us" and value.isdigit() and on_progress and total_s > 0:
+                on_progress(min(1.0, int(value) / 1e6 / total_s))
+
+    async def read_err() -> None:
+        assert proc.stderr is not None
+        async for raw in proc.stderr:
+            err_lines.append(raw.decode("utf-8", "replace").rstrip())
+
+    readers = asyncio.gather(read_progress(), read_err())
+    waiter = asyncio.ensure_future(proc.wait())
+    stopper = asyncio.ensure_future(cancel.wait()) if cancel else None
+    try:
+        done, _ = await asyncio.wait({waiter, *([stopper] if stopper else [])},
+                                     return_when=asyncio.FIRST_COMPLETED)
+        if waiter not in done:
+            raise asyncio.CancelledError()
+        await readers
+    except BaseException:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        await proc.wait()
+        readers.cancel()
+        with contextlib.suppress(BaseException):
+            await readers
+        raise
+    finally:
+        if stopper:
+            stopper.cancel()
+    if proc.returncode != 0:
+        raise FfmpegError(f"ffmpeg завершился с кодом {proc.returncode}: "
+                          + "\n".join(err_lines))
+    if on_progress:
+        on_progress(1.0)

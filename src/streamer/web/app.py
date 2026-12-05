@@ -20,8 +20,11 @@ from streamer.events import EventBus
 from streamer.web.security import Security, SecurityMiddleware
 
 if TYPE_CHECKING:
+    from streamer.assets.library import AssetLibrary
     from streamer.capture.manager import CaptureManager
     from streamer.clips.extractor import Extractor
+    from streamer.render.jobs import JobQueue
+    from streamer.render.service import RenderService
 
 log = logging.getLogger(__name__)
 
@@ -38,6 +41,9 @@ class AppContext:
     capture: CaptureManager | None = None
     extractor: Extractor | None = None
     clips_root: Path = field(default_factory=paths.clips_dir)
+    jobs: JobQueue | None = None
+    render: RenderService | None = None
+    library: AssetLibrary | None = None
 
 
 class AppError(Exception):
@@ -58,7 +64,15 @@ def _error(status: int, code: str, message: str) -> JSONResponse:
 
 
 def create_app(ctx: AppContext) -> FastAPI:
-    from streamer.web import routes_channels, routes_clips, routes_internal, routes_settings, ws
+    from streamer.web import (
+        routes_channels,
+        routes_clips,
+        routes_internal,
+        routes_jobs,
+        routes_library,
+        routes_settings,
+        ws,
+    )
 
     app = FastAPI(title="Streamer", version=__version__, docs_url=None, redoc_url=None,
                   openapi_url="/api/openapi.json" if ctx.dev else None)
@@ -89,6 +103,8 @@ def create_app(ctx: AppContext) -> FastAPI:
     app.include_router(routes_settings.router)
     app.include_router(routes_channels.router)
     app.include_router(routes_clips.router)
+    app.include_router(routes_jobs.router)
+    app.include_router(routes_library.router)
     app.include_router(routes_internal.router)
     app.include_router(ws.router)
 

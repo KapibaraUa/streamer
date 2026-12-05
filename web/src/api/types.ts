@@ -13,7 +13,17 @@ export type ErrorCode =
   | "bad_host"
   | "bad_origin"
   | "internal"
-  | "exists";
+  | "exists"
+  | "in_use"
+  | "unsupported"
+  | "bad_media"
+  | "bad_font"
+  | "missing_asset"
+  | "invalid"
+  | "too_large"
+  | "empty"
+  | "render_failed"
+  | "timeout";
 
 export interface ErrorBody {
   error: ErrorCode | string;
@@ -214,4 +224,105 @@ export interface Project {
 export interface ProjectEnvelope {
   revision: number;
   project: Project;
+}
+
+// --- задачи и экспорт ---
+
+export type JobKind = "preview" | "proxy" | "export" | "stt" | "normalize_asset";
+export type JobStatus = "queued" | "running" | "done" | "failed" | "cancelled";
+
+export interface JobResult {
+  media?: string;
+  version?: number;
+  export_id?: number;
+  path?: string;
+  encoder?: string;
+  warnings?: string[];
+  sha256?: string;
+}
+
+export interface Job {
+  id: string;
+  kind: JobKind;
+  clip_id: string | null;
+  status: JobStatus;
+  progress: number;
+  error: string | null;
+  result: JobResult | null;
+  created_at: number;
+  started_at: number | null;
+  finished_at: number | null;
+}
+
+/** Полезная нагрузка событий `job_progress` и `job_done`. */
+export interface JobEvent {
+  job_id: string;
+  kind: JobKind;
+  clip_id: string | null;
+  progress?: number;
+  status?: JobStatus;
+  error?: string | null;
+  result?: JobResult | null;
+}
+
+export interface ExportRow {
+  id: number;
+  clip_id: string;
+  path: string;
+  encoder: string;
+  created_at: number;
+}
+
+// --- библиотека ---
+
+export type AssetKind = "font" | "video" | "audio" | "image";
+
+export interface Asset {
+  sha256: string;
+  ref: string;
+  kind: AssetKind;
+  ext: string;
+  orig_name: string;
+  bytes: number;
+  duration_ms: number | null;
+  width: number | null;
+  height: number | null;
+  font_family: string | null;
+  normalized: boolean;
+  created_at: number;
+}
+
+export interface AssetImport {
+  asset: Asset;
+  created: boolean;
+  job_id: string | null;
+}
+
+/** Тело шаблона: проект без `source` и без реплик. */
+export type TemplateBody = Omit<Project, "source" | "subtitles"> & {
+  subtitles: { style: SubtitleStyle };
+};
+
+export interface TemplateRow {
+  id: string;
+  name: string;
+  origin: "builtin" | "local" | "pack";
+  body: TemplateBody;
+  is_default: boolean;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface EncoderResult {
+  name: string;
+  ok: boolean;
+  seconds: number;
+  error: string | null;
+}
+
+export interface Encoders {
+  results: EncoderResult[];
+  best: string | null;
+  checked_at: number | null;
+  active: string;
 }

@@ -1,6 +1,7 @@
 """Проект клипа (EDL JSON) и шаблон: модели и ограничения полей.
 
-Этап 2: модели и проверка. `Template.apply_to` и `Project.extract_template` — этап 3.
+Шаблон — тот же формат без `source` и `subtitles.cues`. Применение шаблона меняет всё,
+кроме исходника (отрезок и кроп остаются в проекте) и реплик.
 """
 
 from __future__ import annotations
@@ -168,8 +169,38 @@ class Project(_Body):
             raise ValueError("out_ms больше длительности клипа")
 
 
+    def extract_template(self) -> Template:
+        body = self.model_dump(exclude={"source", "subtitles"})
+        body["subtitles"] = {"style": self.subtitles.style.model_dump()}
+        body["uniq"]["seed"] = None
+        return Template.model_validate(body)
+
+    def asset_refs(self) -> set[str]:
+        return _asset_refs(self)
+
+
 class Template(_Body):
     subtitles: TemplateSubtitles = Field(default_factory=TemplateSubtitles)
+
+    def apply_to(self, project: Project) -> Project:
+        body = self.model_dump()
+        body["source"] = project.source.model_dump()
+        body["canvas"] = project.canvas.model_dump()  # частота кадров — от исходника
+        body["subtitles"] = {"style": body["subtitles"]["style"],
+                             "cues": [c.model_dump() for c in project.subtitles.cues]}
+        body["uniq"]["seed"] = None
+        return Project.model_validate(body)
+
+    def asset_refs(self) -> set[str]:
+        return _asset_refs(self)
+
+
+def _asset_refs(body: _Body) -> set[str]:
+    refs = {x.asset for x in (body.background, body.music, body.banner) if x is not None}
+    font = body.subtitles.style.font if isinstance(body, Project | Template) else None
+    if font:
+        refs.add(font)
+    return refs
 
 
 def default_project(clip_id: str, *, width: int, height: int, duration_ms: int,

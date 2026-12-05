@@ -1,6 +1,5 @@
-"""API клипов и редактора. Этап 2: список, статус, медиа, волна, карта времени, проект.
-
-Снимок, превью, экспорт, прокси и STT — этапы 3–4.
+"""API клипов и редактора: список, статус, медиа, волна, карта времени, проект,
+снимок композиции, постановка превью/экспорта/прокси. STT — этап 4.
 """
 
 from __future__ import annotations
@@ -13,14 +12,17 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import ValidationError
 
+from streamer.assets.library import AssetError
 from streamer.db import repo
 from streamer.edl.schema import Project
+from streamer.render import ffmpeg
+from streamer.render.service import RenderError, RenderService, SnapshotCancelled
 from streamer.timebase import TimeMap
 from streamer.web.app import AppContext, AppError, get_ctx
-from streamer.web.dto import ClipOut, ClipPatch, ProjectIn, ProjectOut
+from streamer.web.dto import ClipOut, ClipPatch, JobRef, ProjectIn, ProjectOut, SnapshotIn
 
 router = APIRouter(prefix="/api/clips")
 
@@ -32,6 +34,27 @@ async def _clip(ctx: AppContext, clip_id: str) -> dict[str, Any]:
     if c is None:
         raise AppError(404, "not_found", "Клип не найден")
     return c
+
+
+def _render(ctx: AppContext) -> RenderService:
+    if ctx.render is None:
+        raise AppError(503, "internal", "Рендер не запущен")
+    return ctx.render
+
+
+def _timemap(ctx: AppContext, clip_id: str) -> TimeMap:
+    return TimeMap.from_json(json.loads(_file(ctx, clip_id, "timemap.json")
+                                        .read_text(encoding="utf-8")))
+
+
+def _check(ctx: AppContext, clip: dict[str, Any], project: Project) -> None:
+    if project.source.clip_id != clip["id"]:
+        raise AppError(422, "validation", "Проект относится к другому клипу")
+    try:
+        project.check_against_clip(width=clip["width"], height=clip["height"],
+                                   duration_ms=_timemap(ctx, clip["id"]).duration_ms)
+    except ValueError as e:
+        raise AppError(422, "validation", str(e)) from e
 
 
 def _file(ctx: AppContext, clip_id: str, name: str) -> Path:
@@ -69,6 +92,8 @@ async def patch_clip(clip_id: str, body: ClipPatch,
 @router.delete("/{clip_id}")
 async def delete_clip(clip_id: str, ctx: AppContext = Depends(get_ctx)) -> dict[str, bool]:
     await _clip(ctx, clip_id)
+    if ctx.jobs is not None:
+        await ctx.jobs.cancel_clip(clip_id, {"preview", "proxy", "export", "stt"})
     await ctx.db.run(repo.clips_delete, clip_id)
     await asyncio.to_thread(shutil.rmtree, ctx.clips_root / clip_id, True)
     return {"ok": True}
@@ -104,15 +129,7 @@ async def put_project(clip_id: str, body: ProjectIn,
     clip = await _clip(ctx, clip_id)
     path = _file(ctx, clip_id, "project.json")
     project = body.project
-    if project.source.clip_id != clip_id:
-        raise AppError(422, "validation", "Проект относится к другому клипу")
-    tm = TimeMap.from_json(json.loads(_file(ctx, clip_id, "timemap.json")
-                                      .read_text(encoding="utf-8")))
-    try:
-        project.check_against_clip(width=clip["width"], height=clip["height"],
-                                   duration_ms=tm.duration_ms)
-    except ValueError as e:
-        raise AppError(422, "validation", str(e)) from e
+    _check(ctx, clip, project)
     try:
         old = Project.model_validate_json(path.read_text(encoding="utf-8"))
         cues_changed = old.subtitles.cues != project.subtitles.cues
@@ -125,4 +142,50 @@ async def put_project(clip_id: str, body: ProjectIn,
         tmp.unlink(missing_ok=True)
         raise AppError(409, "stale", "Проект изменён в другой вкладке")
     os.replace(tmp, path)
+    if ctx.render is not None:
+        await ctx.render.cancel_edits(clip_id)  # превью по старому проекту не нужно
     return {"revision": revision, "project": project.model_dump()}
+
+
+@router.post("/{clip_id}/snapshot")
+async def snapshot(clip_id: str, body: SnapshotIn,
+                   ctx: AppContext = Depends(get_ctx)) -> Response:
+    """JPEG композиции в точке `t_ms` (время клипа); проект проверяется, но не сохраняется."""
+    clip = await _clip(ctx, clip_id)
+    _check(ctx, clip, body.project)
+    try:
+        jpeg = await _render(ctx).snapshot(clip_id, body.project, body.t_ms)
+    except SnapshotCancelled as e:
+        raise AppError(409, "cancelled", "Снимок заменён более новым") from e
+    except AssetError as e:
+        raise AppError(422, e.code, e.message) from e
+    except TimeoutError as e:
+        raise AppError(504, "timeout", "Снимок не успел построиться") from e
+    except ffmpeg.FfmpegError as e:
+        raise AppError(500, "render_failed", str(e)[-500:]) from e
+    return Response(jpeg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+async def _submit(ctx: AppContext, clip_id: str, kind: str) -> dict[str, str]:
+    await _clip(ctx, clip_id)
+    try:
+        return {"job_id": await _render(ctx).submit(kind, clip_id)}
+    except RenderError as e:
+        raise AppError(404 if e.code == "not_found" else 422, e.code, e.message) from e
+    except (OSError, ValidationError) as e:
+        raise AppError(422, "validation", "Сохранённый проект не читается") from e
+
+
+@router.post("/{clip_id}/preview", response_model=JobRef)
+async def preview(clip_id: str, ctx: AppContext = Depends(get_ctx)) -> dict[str, str]:
+    return await _submit(ctx, clip_id, "preview")
+
+
+@router.post("/{clip_id}/export", response_model=JobRef)
+async def export(clip_id: str, ctx: AppContext = Depends(get_ctx)) -> dict[str, str]:
+    return await _submit(ctx, clip_id, "export")
+
+
+@router.post("/{clip_id}/proxy", response_model=JobRef)
+async def proxy(clip_id: str, ctx: AppContext = Depends(get_ctx)) -> dict[str, str]:
+    return await _submit(ctx, clip_id, "proxy")

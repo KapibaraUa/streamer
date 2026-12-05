@@ -287,3 +287,198 @@ def clips_total_bytes(conn: sqlite3.Connection) -> int:
 
 def assets_total_bytes(conn: sqlite3.Connection) -> int:
     return int(conn.execute("SELECT COALESCE(SUM(bytes), 0) FROM assets").fetchone()[0])
+
+
+# --- jobs -------------------------------------------------------------------------
+
+def _job_out(r: sqlite3.Row) -> dict[str, Any]:
+    d = dict(r)
+    d["payload"] = json.loads(d["payload"])
+    return d
+
+
+def jobs_insert(conn: sqlite3.Connection, *, job_id: str, kind: str, clip_id: str | None,
+                payload: dict[str, Any], priority: int) -> None:
+    with tx(conn):
+        conn.execute(
+            "INSERT INTO jobs(id, kind, clip_id, payload, priority, status, created_at) "
+            "VALUES(?,?,?,?,?, 'queued', ?)",
+            (job_id, kind, clip_id, json.dumps(payload, ensure_ascii=False), priority,
+             now_ms()))
+
+
+def jobs_get(conn: sqlite3.Connection, job_id: str) -> dict[str, Any] | None:
+    r = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+    return _job_out(r) if r else None
+
+
+def jobs_list(conn: sqlite3.Connection, *, statuses: list[str] | None = None,
+              clip_id: str | None = None, limit: int = 200) -> list[dict[str, Any]]:
+    where, args = [], []
+    if statuses:
+        where.append(f"status IN ({','.join('?' * len(statuses))})")
+        args += statuses
+    if clip_id is not None:
+        where.append("clip_id = ?")
+        args.append(clip_id)
+    sql = "SELECT * FROM jobs" + (f" WHERE {' AND '.join(where)}" if where else "")
+    sql += " ORDER BY created_at DESC LIMIT ?"
+    return [_job_out(r) for r in conn.execute(sql, (*args, limit))]
+
+
+def jobs_set_status(conn: sqlite3.Connection, job_id: str, status: str, *,
+                    error: str | None = None, progress: float | None = None,
+                    payload: dict[str, Any] | None = None) -> None:
+    now = now_ms()
+    sets = ["status = ?"]
+    args: list[Any] = [status]
+    if status == "running":
+        sets.append("started_at = ?")
+        args.append(now)
+    if status in ("done", "failed", "cancelled"):
+        sets.append("finished_at = ?")
+        args.append(now)
+    if error is not None:
+        sets.append("error = ?")
+        args.append(error)
+    if progress is not None:
+        sets.append("progress = ?")
+        args.append(progress)
+    if payload is not None:
+        sets.append("payload = ?")
+        args.append(json.dumps(payload, ensure_ascii=False))
+    with tx(conn):
+        conn.execute(f"UPDATE jobs SET {', '.join(sets)} WHERE id = ?", (*args, job_id))
+
+
+def jobs_recover(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """После перезапуска: превью отменяются, остальные незавершённые — снова в очередь."""
+    with tx(conn):
+        conn.execute("UPDATE jobs SET status = 'cancelled', finished_at = ? "
+                     "WHERE kind = 'preview' AND status IN ('queued', 'running')", (now_ms(),))
+        conn.execute("UPDATE jobs SET status = 'queued', progress = 0, started_at = NULL "
+                     "WHERE status = 'running'")
+    return [_job_out(r) for r in conn.execute(
+        "SELECT * FROM jobs WHERE status = 'queued' ORDER BY priority, created_at")]
+
+
+# --- exports ----------------------------------------------------------------------
+
+def exports_insert(conn: sqlite3.Connection, *, clip_id: str, path: str, encoder: str,
+                   seed: int, uniq_values: dict[str, Any], edl: dict[str, Any]) -> int:
+    with tx(conn):
+        cur = conn.execute(
+            "INSERT INTO exports(clip_id, path, encoder, seed, uniq_values, edl, created_at) "
+            "VALUES(?,?,?,?,?,?,?)",
+            (clip_id, path, encoder, seed, json.dumps(uniq_values), json.dumps(edl),
+             now_ms()))
+    return int(cur.lastrowid or 0)
+
+
+def exports_get(conn: sqlite3.Connection, export_id: int) -> dict[str, Any] | None:
+    r = conn.execute("SELECT id, clip_id, path, encoder, seed, created_at FROM exports "
+                     "WHERE id = ?", (export_id,)).fetchone()
+    return _row(r)
+
+
+def exports_of_clip(conn: sqlite3.Connection, clip_id: str) -> list[dict[str, Any]]:
+    return [dict(r) for r in conn.execute(
+        "SELECT id, clip_id, path, encoder, seed, created_at FROM exports WHERE clip_id = ? "
+        "ORDER BY created_at DESC", (clip_id,))]
+
+
+# --- assets -----------------------------------------------------------------------
+
+ASSET_FIELDS = ("kind", "ext", "orig_name", "bytes", "duration_ms", "width", "height",
+                "font_family", "normalized")
+
+
+def _asset_out(r: sqlite3.Row) -> dict[str, Any]:
+    d = dict(r)
+    d["normalized"] = bool(d["normalized"])
+    return d
+
+
+def assets_insert(conn: sqlite3.Connection, *, sha256: str, kind: str, ext: str,
+                  orig_name: str, bytes_: int, duration_ms: int | None = None,
+                  width: int | None = None, height: int | None = None,
+                  font_family: str | None = None) -> bool:
+    """Добавить ассет; False — такой уже есть (тот же хэш)."""
+    with tx(conn):
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO assets(sha256, kind, ext, orig_name, bytes, duration_ms, "
+            "width, height, font_family, normalized, created_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,0,?)",
+            (sha256, kind, ext, orig_name, bytes_, duration_ms, width, height, font_family,
+             now_ms()))
+    return cur.rowcount > 0
+
+
+def assets_get(conn: sqlite3.Connection, sha256: str) -> dict[str, Any] | None:
+    r = conn.execute("SELECT * FROM assets WHERE sha256 = ?", (sha256,)).fetchone()
+    return _asset_out(r) if r else None
+
+
+def assets_many(conn: sqlite3.Connection, shas: list[str]) -> dict[str, dict[str, Any]]:
+    if not shas:
+        return {}
+    rows = conn.execute(f"SELECT * FROM assets WHERE sha256 IN ({','.join('?' * len(shas))})",
+                        shas)
+    return {r["sha256"]: _asset_out(r) for r in rows}
+
+
+def assets_list(conn: sqlite3.Connection, kind: str | None = None) -> list[dict[str, Any]]:
+    if kind:
+        rows = conn.execute("SELECT * FROM assets WHERE kind = ? ORDER BY created_at DESC",
+                            (kind,))
+    else:
+        rows = conn.execute("SELECT * FROM assets ORDER BY created_at DESC")
+    return [_asset_out(r) for r in rows]
+
+
+def assets_set_normalized(conn: sqlite3.Connection, sha256: str, value: bool) -> None:
+    with tx(conn):
+        conn.execute("UPDATE assets SET normalized = ? WHERE sha256 = ?",
+                     (int(value), sha256))
+
+
+def assets_delete(conn: sqlite3.Connection, sha256: str) -> bool:
+    with tx(conn):
+        cur = conn.execute("DELETE FROM assets WHERE sha256 = ?", (sha256,))
+    return cur.rowcount > 0
+
+
+# --- templates --------------------------------------------------------------------
+
+def _template_out(r: sqlite3.Row) -> dict[str, Any]:
+    d = dict(r)
+    d["body"] = json.loads(d["body"])
+    return d
+
+
+def templates_list(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    return [_template_out(r) for r in conn.execute(
+        "SELECT * FROM templates ORDER BY origin = 'builtin' DESC, name")]
+
+
+def templates_get(conn: sqlite3.Connection, template_id: str) -> dict[str, Any] | None:
+    r = conn.execute("SELECT * FROM templates WHERE id = ?", (template_id,)).fetchone()
+    return _template_out(r) if r else None
+
+
+def templates_upsert(conn: sqlite3.Connection, *, template_id: str, name: str,
+                     body: dict[str, Any], origin: str) -> None:
+    now = now_ms()
+    with tx(conn):
+        conn.execute(
+            "INSERT INTO templates(id, name, body, origin, created_at, updated_at) "
+            "VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name = excluded.name, "
+            "body = excluded.body, updated_at = excluded.updated_at",
+            (template_id, name, json.dumps(body, ensure_ascii=False), origin, now, now))
+
+
+def templates_delete(conn: sqlite3.Connection, template_id: str) -> bool:
+    with tx(conn):
+        cur = conn.execute("DELETE FROM templates WHERE id = ? AND origin != 'builtin'",
+                           (template_id,))
+    return cur.rowcount > 0
